@@ -8,6 +8,7 @@
         "-m",
         "app.mcp_server"
       ]
-    }
+    },
+    "sentry": {"command": "sentry", "args": ["mcp", "--skills", "inspect,docs"]}
   }
 }
