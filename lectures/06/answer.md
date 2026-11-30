@@ -19,35 +19,54 @@
 <!-- 基礎・実装・発展のどれか1つに取り組めば完了です。 -->
 
 - 取り組んだレベル：発展
-- やったこと：演習のエージェント（`app/mcp_agent.py`、モデルは Gemini API の gemini-3.5-flash-lite）に、アプリのエラーや例外の調査に使える Sentry MCP をつないで使った。Sentry の公式ドキュメントで MCP サーバーの設定方法を調べ、演習の `app/mcp_servers.json` での書き方と比べた。
-  - 調べた日付：2026-11-29
-  - 参照した公式ドキュメント：
-    - https://mcp.sentry.dev/
-    - `sentry mcp --help`（Sentry CLI 0.51.0）
-- 結果：
+- やったこと：演習のエージェント（`app/mcp_agent.py`、モデルは Gemini API の gemini-3.5-flash-lite）に Sentry MCP を追加、次の 2 つを試した。
+  1. わざとエラーを起こして Sentry に送り、エージェントに調べさせる
+  2. 用語集で MCP を確認させたうえで、Sentry MCP の `--skills` が講座のどの考え方にあたるかを説明させる
 
-  | 調べること | Sentry MCP の公式ドキュメント | 演習の `app/mcp_servers.json` |
-  |---|---|---|
-  | 設定を書く場所 | 使うソフトウェアの `mcpServers` 形式の設定に書く | `app/mcp_servers.json` の `mcpServers` に 1 行書き足した |
-  | コマンドで起動する書き方 | Sentry CLI を入れて `sentry auth login` でログインし、`{"command": "sentry", "args": ["mcp"]}` で起動する。|
-  | URL で接続する書き方 | `"url": "https://mcp.sentry.dev/mcp"`。接続はすべて OAuth で、初回にブラウザで Sentry にログインする | `"url"` だけで接続し OAuth に対応していないため、使えなかった |
-  | 有効になる範囲 | `sentry mcp <組織>/` や `<組織>/<プロジェクト>` で、使う組織・プロジェクトを絞れる。`--skills` で使うツールの種類を絞れる | このリポジトリのエージェントを動かしたときだけ |
-
-  書き足した設定：
+  Sentry MCP は、Sentry CLI を入れて `sentry auth login` でログインし、`app/mcp_servers.json` に次の 1 行を書き足して、コマンドで起動した。
 
   ```json
-  "sentry": {"command": "sentry", "args": ["mcp"]}
+  "sentry": {"command": "sentry", "args": ["mcp", "--skills", "inspect,docs"]}
   ```
 
-  質問「Sentry で自分の組織とプロジェクトを一覧して」の [tool call]：
+  - 試した日付：2026-11-29、2026-11-30
+  - 参照した公式ドキュメント：https://mcp.sentry.dev/ 、`sentry mcp --help` と `sentry event send --help`（Sentry CLI 0.51.0）
+- 結果：
 
-  - sentry_whoami({})
-  - sentry_find_organizations({})
-  - sentry_find_projects({'regionUrl': 'https://de.sentry.io', 'organizationSlug': 'lau-dendoung'})
-  - [usage] 入力 142,124 tokens / 出力 197 tokens / モデル応答 4 回
+  **1. エラーを作って Sentry で調べる**
 
-  回答には、組織 `lau-dendoung` とプロジェクト `javascript-nextjs` が表示された。
+  演習のトラブル対応の表にある「最後のサーバーのあとに余分な `,` がある」設定ファイルを作り、Python で読み込んでエラーを起こした。エラーの出力をログファイルに保存し、Sentry CLI でそのまま送った。
 
-  `--list-tools` で見ると、Sentry のツールは 76 個あり、`sentry_delete_alert_rule` や `sentry_update_issue` など、データを変更・削除するツールも入っていた。そこで `"args": ["mcp", "--skills", "inspect,docs"]` に変えると、検索・参照中心の 52 個に減った。この設定で同じ内容を聞くと、入力は 67,627 tokens（モデル応答 3 回）だった。
+  ```bash
+  python3 -c "import json; json.load(open('mcp_servers_broken.json'))" 2> error.log
+  sentry event send lau-dendoung/javascript-nextjs -m "$(tail -1 error.log)" -l error -E test --logfile error.log
+  ```
 
-- 気づき・疑問：設定は `mcpServers` の下にサーバー名と `command`/`args` を書く形で、演習の fetch と同じように 1 行足すだけで Sentry のツールが使えるようになった。モデルは `sentry_whoami` で自分を確認し、`sentry_find_organizations` の結果の `regionUrl` を `sentry_find_projects` に渡していて、ツールの結果を見て次の引数を決めていた。一方で、ツールが 76 個あると、短い質問でも入力が 14 万トークンを超えた。ツールの説明文がすべてモデルに渡るためで、`--skills` で使う範囲を絞ることは、トークンを減らすことと、誤って削除ツールを呼ばせないことの両方に役立つと考えた。
+  `--logfile` を付けると、ログの最後の 100 行が breadcrumbs（エラーの直前の記録）として付く。Sentry には issue `JAVASCRIPT-NEXTJS-3X`（`json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 4 column 3`）ができた。
+
+  質問「いちばん新しい未解決の issue を 1 件選び、エラーの内容と直前のログ（breadcrumbs）を調べて、何が起きたか、原因の候補と直し方を短く教えて」の [tool call]：
+
+  - sentry_find_organizations({'query': 'lau-dendoung'})
+  - sentry_search_issues({'organizationSlug': 'lau-dendoung', 'query': 'is:unresolved', 'sort': 'new', 'projectSlugOrId': 'javascript-nextjs'})
+  - sentry_get_sentry_resource({'resourceType': 'issue', 'resourceId': 'JAVASCRIPT-NEXTJS-3X', 'organizationSlug': 'lau-dendoung'})
+  - sentry_get_issue_breadcrumbs({'issueId': 'JAVASCRIPT-NEXTJS-3X', 'organizationSlug': 'lau-dendoung'})
+  - glossary_search_glossary({'query': 'Sentry'})（用語集にはなかった）
+  - [usage] 入力 150,512 tokens / 出力 532 tokens / モデル応答 6 回
+
+  回答は、`json.load()` が JSON の書き方の誤りで失敗したこと、ログのトレースバックで `json/decoder.py` から例外が出ていることを示した。原因の候補として「末尾に不要なカンマ」「シングルクォーテーション」「キーがダブルクォーテーションで囲まれていない」を挙げ、実際の原因（余分な `,`）も含まれていた。ただし、どのファイルかまでは特定できなかった。
+
+  **2. 用語集で MCP を確認し、`--skills` を説明させる**
+
+  まず `--list-tools`（API キー不要）で、`--skills` を付けないときと付けたときのツールの数を比べた。付けないと Sentry のツールは 76 個で、`sentry_delete_alert_rule` や `sentry_update_issue` など、データを変更・削除するツールも入っていた。`--skills inspect,docs` を付けると、検索・参照中心の 52 個に減った。この結果を質問に書いて聞いた。
+
+  質問「Sentry MCP（sentry mcp）は --skills を付けないとツールが 76 個で削除・更新のツールも含まれ、--skills inspect,docs を付けると検索・参照中心の 52 個に減った。用語集で MCP とガードレールを確認し、--skills が講座のどの考え方にあたるか説明して」の [tool call]：
+
+  - glossary_search_glossary({'query': 'MCP'})
+  - glossary_search_glossary({'query': 'ガードレール'})
+  - [usage] 入力 45,577 tokens / 出力 410 tokens / モデル応答 2 回
+
+  回答は、`--skills` でツールを絞ることは、用語集の「ガードレール」（第3回）に書かれた「ツールの権限を絞る」にあたると説明した。理由として、削除や更新のツールを最初から渡さなければ意図しない変更を防げること、選ぶツールが減ると目的に合った動きになりやすいことを挙げた。
+
+- 気づき・疑問：1 では、エージェントが issue の検索 → 内容 → 直前のログの順にツールを選び、ログのトレースバックから原因の候補を挙げられた。一方で、`python3 -c` で実行したためログにファイル名が残らず、どのファイルの誤りかまでは分からなかった。エージェントが調べられるのは Sentry に送った情報だけなので、エラーを送るときに何を含めるかが大切だと分かった。また、質問があいまいだと用語集の検索まで含めてモデル応答が 6 回になり、入力が 15 万トークンを超えた。
+
+  2 では、ツールの数の違いを書かずに「--skills はどの考え方にあたるか」とだけ聞くと、モデルは Sentry のツールを呼ばずに「手順やプロンプトのセット」と推測して答え、正しくなかった。`--skills` で外されたツールはモデルには見えないので、モデルは何が絞られたのかを自分では確かめられない。`--list-tools` で人が確かめた事実を渡すと、用語集の「ガードレール」と正しく引用された。モデルの答えをそのまま信じず、[tool call] で根拠を確かめることが大切だと考えた。
